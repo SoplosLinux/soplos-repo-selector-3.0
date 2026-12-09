@@ -187,7 +187,7 @@
     <div class="flex items-center justify-between">
       <h2 class="text-[0.85rem] font-semibold text-text-bright">{$_("sourcesGenerator.mirror")}</h2>
       <button
-        class="flex items-center gap-1.5 px-3 py-1.5 rounded border border-border text-text hover:bg-surface hover:text-text-bright text-[0.78rem] disabled:opacity-40"
+        class="flex items-center gap-1.5 px-3 py-1.5 rounded border border-primary bg-primary text-dark font-semibold hover:bg-primary-hover text-[0.78rem] disabled:opacity-40"
         disabled={testing}
         on:click={findFastestMirror}
       >
