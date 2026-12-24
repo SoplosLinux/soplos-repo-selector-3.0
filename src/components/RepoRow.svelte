@@ -4,6 +4,8 @@
   import type { Repo } from "../lib/repos";
 
   export let repo: Repo;
+  /** Its file has unsaved changes: it is converted as it is on the disk. */
+  export let changed = false;
   export let onToggle: (r: Repo) => void;
   export let onEdit: (r: Repo) => void;
   export let onDelete: (r: Repo) => void;
@@ -35,7 +37,8 @@
   <div class="flex items-center gap-1 shrink-0">
     {#if isLegacy}
       <button
-        class="p-1.5 rounded text-text-muted hover:bg-surface-2 hover:text-primary"
+        class="p-1.5 rounded text-text-muted hover:bg-surface-2 hover:text-primary disabled:opacity-40 disabled:pointer-events-none"
+        disabled={changed}
         title={$_("repositories.modernize")}
         on:click={() => onModernize(repo)}
       >

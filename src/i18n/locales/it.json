@@ -48,7 +48,9 @@
     "components": "Componenti",
     "signedBy": "Signed-By (percorso della chiave GPG)",
     "deleteConfirmTitle": "Rimuovere questo repository?",
-    "deleteConfirmBody": "Questo lo rimuove solo dalla lista — premi \"Applica modifiche\" per scriverlo su disco."
+    "deleteConfirmBody": "Questo lo rimuove solo dalla lista — premi \"Applica modifiche\" per scriverlo su disco.",
+    "checkFailed": "APT non accetta questi repository, quindi non è stato salvato nulla:",
+    "fileChanged": "Un altro programma ha modificato questo file mentre l'elenco era aperto. Non è stato salvato nulla e l'elenco è stato riletto:"
   },
   "gpg": {
     "import": "Importa chiave",
@@ -96,6 +98,7 @@
     "gnome": "GNOME",
     "kde": "KDE Plasma",
     "xfce": "XFCE",
+    "sway": "Sway",
     "unknown": "Sconosciuto",
     "x11": "X11",
     "wayland": "Wayland"

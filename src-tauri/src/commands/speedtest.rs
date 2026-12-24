@@ -12,6 +12,8 @@ use std::io::Read;
 use std::net::ToSocketAddrs;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use tauri::Emitter;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(600);
@@ -128,6 +130,42 @@ fn measure_download_speed(url: &str, on_progress: &dyn Fn(f64, f64, u64)) -> Opt
     None
 }
 
+/// What the window gets while the test runs: the servers with news and how
+/// many are done, the ones that do not answer too.
+#[derive(Serialize, Clone)]
+struct Progress {
+    results: Vec<MirrorResult>,
+    tested: usize,
+}
+
+/// Fifteen downloads say how they go at the same time: their news are sent
+/// together, at most ten times a second, and only the last of each server.
+const SEND_EVERY: Duration = Duration::from_millis(100);
+
+fn collect(news: Receiver<Option<MirrorResult>>, tested: &AtomicUsize, mut send: impl FnMut(Progress)) {
+    let mut open = true;
+    while open {
+        let Ok(first) = news.recv() else { break };
+        let mut results: Vec<MirrorResult> = first.into_iter().collect();
+        let until = Instant::now() + SEND_EVERY;
+        loop {
+            match news.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Some(new)) => match results.iter_mut().find(|old| old.url == new.url) {
+                    Some(old) => *old = new,
+                    None => results.push(new),
+                },
+                Ok(None) => {}
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    open = false;
+                    break;
+                }
+            }
+        }
+        send(Progress { results, tested: tested.load(Ordering::Relaxed) });
+    }
+}
+
 fn sort_key(r: &MirrorResult) -> (u8, f64) {
     let latency_score = r.latency_ms / 1000.0;
     let speed_score = 100.0 / r.speed_mbps.max(0.01);
@@ -153,11 +191,19 @@ pub async fn test_mirrors(app: tauri::AppHandle) -> Vec<MirrorResult> {
         let results: Arc<Mutex<Vec<MirrorResult>>> = Arc::new(Mutex::new(Vec::new()));
         let deadline = Instant::now() + SCAN_BUDGET;
 
+        let tested = AtomicUsize::new(0);
         std::thread::scope(|scope| {
+            let (sender, receiver) = channel::<Option<MirrorResult>>();
+            let tested = &tested;
+            scope.spawn(move || {
+                collect(receiver, tested, |progress| {
+                    let _ = app.emit("speedtest-progress", progress);
+                })
+            });
             for _ in 0..MAX_WORKERS {
                 let queue = Arc::clone(&queue);
                 let results = Arc::clone(&results);
-                let app = app.clone();
+                let sender = sender.clone();
 
                 scope.spawn(move || loop {
                     if Instant::now() >= deadline {
@@ -181,30 +227,34 @@ pub async fn test_mirrors(app: tauri::AppHandle) -> Vec<MirrorResult> {
                         Err(_) => -1.0,
                     };
 
+                    let failed = || {
+                        tested.fetch_add(1, Ordering::Relaxed);
+                        let _ = sender.send(None);
+                    };
                     if latency < 0.0 {
+                        failed();
                         continue;
                     }
 
-                    let app_for_progress = app.clone();
                     let url_owned = url.to_string();
                     let country_for_progress = country.clone();
 
                     let outcome = measure_download_speed(url, &|speed_mbps, progress, downloaded| {
-                        let _ = app_for_progress.emit(
-                            "speedtest-progress",
-                            MirrorResult {
-                                url: url_owned.clone(),
-                                country: country_for_progress.clone(),
-                                status: "downloading".to_string(),
-                                speed_mbps,
-                                latency_ms: latency,
-                                downloaded_bytes: downloaded,
-                                progress,
-                            },
-                        );
+                        let _ = sender.send(Some(MirrorResult {
+                            url: url_owned.clone(),
+                            country: country_for_progress.clone(),
+                            status: "downloading".to_string(),
+                            speed_mbps,
+                            latency_ms: latency,
+                            downloaded_bytes: downloaded,
+                            progress,
+                        }));
                     });
 
-                    let Some(outcome) = outcome else { continue };
+                    let Some(outcome) = outcome else {
+                        failed();
+                        continue;
+                    };
 
                     let res = MirrorResult {
                         url: url.to_string(),
@@ -215,10 +265,13 @@ pub async fn test_mirrors(app: tauri::AppHandle) -> Vec<MirrorResult> {
                         downloaded_bytes: outcome.downloaded_bytes,
                         progress: 1.0,
                     };
-                    let _ = app.emit("speedtest-progress", res.clone());
+                    tested.fetch_add(1, Ordering::Relaxed);
+                    let _ = sender.send(Some(res.clone()));
                     results.lock().unwrap().push(res);
                 });
             }
+            // The collector ends with the last worker.
+            drop(sender);
         });
 
         let mut all_results = Arc::try_unwrap(results).map(|m| m.into_inner().unwrap()).unwrap_or_default();
@@ -237,4 +290,40 @@ pub fn get_mirror_count() -> usize {
 #[tauri::command]
 pub fn get_region_mirrors() -> Vec<(String, Vec<String>)> {
     REGION_MIRRORS.iter().map(|(region, urls)| (region.to_string(), urls.iter().map(|u| u.to_string()).collect())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn news_are_sent_together_and_the_last_ones_arrive() {
+        let (sender, receiver) = channel();
+        let tested = AtomicUsize::new(0);
+        let mut sent: Vec<Progress> = Vec::new();
+        std::thread::scope(|scope| {
+            let tested = &tested;
+            for n in 0..15 {
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    for step in 1..=100 {
+                        let new = MirrorResult { url: n.to_string(), country: String::new(), status: String::new(), speed_mbps: 0.0, latency_ms: 0.0, downloaded_bytes: step, progress: 0.0 };
+                        let _ = sender.send(Some(new));
+                        std::thread::sleep(Duration::from_millis(3));
+                    }
+                    tested.fetch_add(1, Ordering::Relaxed);
+                    let _ = sender.send(None);
+                });
+            }
+            drop(sender);
+            collect(receiver, tested, |progress| sent.push(progress));
+        });
+        assert!(sent.len() < 15, "{} messages for 1500 news", sent.len());
+        assert!(sent.iter().all(|p| p.results.len() <= 15));
+        assert_eq!(sent.last().unwrap().tested, 15);
+        for n in 0..15 {
+            let last = sent.iter().flat_map(|p| &p.results).filter(|r| r.url == n.to_string()).last().unwrap();
+            assert_eq!(last.downloaded_bytes, 100);
+        }
+    }
 }

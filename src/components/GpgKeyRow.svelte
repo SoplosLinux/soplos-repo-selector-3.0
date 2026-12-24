@@ -1,25 +1,14 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
   import { Download, Trash2, KeyRound } from "lucide-svelte";
-  import { api } from "../lib/api";
-  import type { GpgKey, GpgKeyDetails } from "../lib/gpg";
+  import type { GpgKey } from "../lib/gpg";
 
   export let gpgKey: GpgKey;
   export let onExport: (k: GpgKey) => void;
   export let onDelete: (k: GpgKey) => void;
 
-  let details: GpgKeyDetails | null = null;
   let confirmArmed = false;
   let armTimer: ReturnType<typeof setTimeout> | null = null;
-
-  onMount(async () => {
-    try {
-      details = await api.invoke<GpgKeyDetails | null>("get_gpg_key_details", { keyPath: gpgKey.path });
-    } catch (error) {
-      console.error("Failed to read key details", error);
-    }
-  });
 
   // Two-step inline confirm: first click arms a 5s window (matching the
   // 2.x GPG tab), second click while armed actually deletes.
@@ -51,10 +40,10 @@
       {/if}
     </div>
     <div class="text-[0.72rem] text-text-muted truncate">{gpgKey.description}</div>
-    {#if details}
+    {#if gpgKey.fingerprint || gpgKey.expiry}
       <div class="text-[0.66rem] text-text-muted truncate mt-0.5">
-        {#if details.fingerprint}{$_("gpg.fingerprint")}: {details.fingerprint}{/if}
-        {#if details.expiry}{"  ·  "}{$_("gpg.expires")}: {details.expiry.slice(0, 10)}{/if}
+        {#if gpgKey.fingerprint}{$_("gpg.fingerprint")}: {gpgKey.fingerprint}{/if}
+        {#if gpgKey.expiry}{"  ·  "}{$_("gpg.expires")}: {gpgKey.expiry.slice(0, 10)}{/if}
       </div>
     {/if}
   </div>

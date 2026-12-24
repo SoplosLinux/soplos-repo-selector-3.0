@@ -3284,8 +3284,9 @@ dependencies = [
 
 [[package]]
 name = "soplos-repo-selector"
-version = "3.0.0-1"
+version = "3.0.0-2"
 dependencies = [
+ "gtk",
  "serde",
  "serde_json",
  "tauri",

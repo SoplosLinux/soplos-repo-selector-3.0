@@ -9,6 +9,12 @@ export interface MirrorResult {
   progress: number;
 }
 
+// Mirrors the Rust Progress struct: the servers with news and how many are done.
+export interface SpeedtestProgress {
+  results: MirrorResult[];
+  tested: number;
+}
+
 // Matches 2.x's _on_speed_test_finished exactly (ui/views/sources_generator_view.py):
 // the backend's own combined latency/speed score is only used for its
 // internal return order — the UI re-sorts independently, successes by raw

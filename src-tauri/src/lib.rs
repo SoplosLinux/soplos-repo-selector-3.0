@@ -1,6 +1,7 @@
 mod commands;
 mod system_theme;
 mod mirrors_data;
+mod sources_file;
 pub(crate) mod privilege;
 pub(crate) mod utils;
 
@@ -22,15 +23,18 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            system_theme::watch_gtk_theme(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             system_theme::get_system_theme,
             commands::environment::get_environment_info,
             commands::repos::list_repos,
             commands::repos::save_repos,
-            commands::repos::modernize_repo,
+            commands::repos::modernize_file,
             commands::repos::generate_sources,
             commands::gpg::list_gpg_keys,
-            commands::gpg::get_gpg_key_details,
             commands::gpg::import_gpg_key,
             commands::gpg::export_gpg_key,
             commands::gpg::delete_gpg_key,

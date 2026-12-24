@@ -2,101 +2,51 @@
   import { onMount } from "svelte";
   import { _ } from "svelte-i18n";
   import { Search, Plus, Save, ListTree } from "lucide-svelte";
-  import { api } from "../lib/api";
-  import { emptyRepo, matchesSearch, type Repo } from "../lib/repos";
+  import { emptyRepo, matchesSearch, repoKey, type Repo } from "../lib/repos";
+  import * as list from "../lib/repoList";
+  import { explain } from "../lib/errors";
   import RepoRow from "../components/RepoRow.svelte";
   import RepoFormModal from "../components/RepoFormModal.svelte";
   import Modal from "../components/Modal.svelte";
 
-  let repos: Repo[] = [];
-  let loading = true;
-  let dirty = false;
-  let saving = false;
+  const { repos, loading, saving, changedFiles } = list;
+
   let query = "";
   let formTarget: Repo | null = null;
   let deleteTarget: Repo | null = null;
   let errorMessage: string | null = null;
-  let filesToDelete: string[] = [];
 
-  async function load() {
-    loading = true;
-    try {
-      repos = await api.invoke<Repo[]>("list_repos");
-      filesToDelete = [];
-      dirty = false;
-    } catch (error) {
-      console.error("Failed to load repositories", error);
-    } finally {
-      loading = false;
-    }
-  }
+  onMount(list.open);
 
-  onMount(load);
-
-  $: filtered = repos.filter((r) => matchesSearch(r, query));
-
-  function toggle(repo: Repo) {
-    repo.disabled = !repo.disabled;
-    repos = repos;
-    dirty = true;
-  }
-
-  function askDelete(repo: Repo) {
-    deleteTarget = repo;
-  }
+  $: dirty = $changedFiles.size > 0;
+  $: filtered = $repos.filter((r) => matchesSearch(r, query));
 
   function confirmDelete() {
-    if (!deleteTarget) return;
-    const targetFile = deleteTarget.file;
-    repos = repos.filter((r) => r !== deleteTarget);
-    if (targetFile && !repos.some((r) => r.file === targetFile)) {
-      if (!filesToDelete.includes(targetFile)) {
-        filesToDelete = [...filesToDelete, targetFile];
-      }
-    }
+    if (deleteTarget) list.remove(deleteTarget);
     deleteTarget = null;
-    dirty = true;
-  }
-
-  function openAdd() {
-    formTarget = emptyRepo();
-  }
-
-  function openEdit(repo: Repo) {
-    formTarget = repo;
   }
 
   function saveForm(draft: Repo) {
-    const isNew = !repos.includes(formTarget!);
-    if (isNew) {
-      repos = [...repos, draft];
-    } else {
-      repos = repos.map((r) => (r === formTarget ? draft : r));
-    }
+    if (formTarget && $repos.includes(formTarget)) list.replace(formTarget, draft);
+    else list.add(draft);
     formTarget = null;
-    dirty = true;
   }
 
   async function modernize(repo: Repo) {
     try {
-      await api.invoke("modernize_repo", { repo });
-      await load();
+      await list.modernize(repo.file);
     } catch (error) {
       console.error("Failed to modernize repository", error);
-      errorMessage = String(error);
+      errorMessage = explain(error, $_);
     }
   }
 
   async function applyChanges() {
-    saving = true;
     try {
-      await api.invoke("save_repos", { repos, filesToDelete });
-      await load();
+      await list.save();
     } catch (error) {
       console.error("Failed to save repositories", error);
-      errorMessage = String(error);
-    } finally {
-      saving = false;
+      errorMessage = explain(error, $_);
     }
   }
 </script>
@@ -112,22 +62,22 @@
   </div>
   <button
     class="flex items-center gap-1.5 px-3 py-2 rounded border border-border text-text hover:bg-surface hover:text-text-bright text-[0.8rem]"
-    on:click={openAdd}
+    on:click={() => (formTarget = emptyRepo())}
   >
     <Plus size={14} />
     {$_("repositories.add")}
   </button>
   <button
     class="flex items-center gap-1.5 px-3 py-2 rounded bg-primary hover:bg-primary-hover text-text-bright text-[0.8rem] font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
-    disabled={!dirty || saving}
+    disabled={!dirty || $saving}
     on:click={applyChanges}
   >
     <Save size={14} />
-    {saving ? $_("repositories.applying") : $_("repositories.apply")}
+    {$saving ? $_("repositories.applying") : $_("repositories.apply")}
   </button>
 </div>
 
-{#if loading}
+{#if $loading}
   <p class="text-text-muted text-[0.85rem]">{$_("common.loading")}</p>
 {:else if filtered.length === 0}
   <div class="h-full flex flex-col items-center justify-center gap-2 text-center py-10">
@@ -136,8 +86,15 @@
   </div>
 {:else}
   <div class="flex flex-col gap-2">
-    {#each filtered as repo (repo.file + repo.uri + repo.distribution + (repo.block ?? repo.components))}
-      <RepoRow {repo} onToggle={toggle} onEdit={openEdit} onDelete={askDelete} onModernize={modernize} />
+    {#each filtered as repo (repoKey(repo))}
+      <RepoRow
+        {repo}
+        changed={$changedFiles.has(repo.file)}
+        onToggle={list.toggle}
+        onEdit={(r) => (formTarget = r)}
+        onDelete={(r) => (deleteTarget = r)}
+        onModernize={modernize}
+      />
     {/each}
   </div>
 {/if}
@@ -154,6 +111,6 @@
 
 {#if errorMessage}
   <Modal variant="info" title={$_("common.errorTitle")} onClose={() => (errorMessage = null)}>
-    <p>{errorMessage}</p>
+    <p class="whitespace-pre-line break-words">{errorMessage}</p>
   </Modal>
 {/if}

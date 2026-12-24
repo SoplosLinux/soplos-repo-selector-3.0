@@ -1,49 +1,72 @@
 // GPG key management, ported from 2.x's services/gpg_manager.py.
 
 use serde::Serialize;
-use std::path::Path;
+use std::collections::HashSet;
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tauri_plugin_dialog::DialogExt;
+
+use crate::privilege::quote;
 
 const KEYRINGS_DIR: &str = "/usr/share/keyrings";
 const ETC_KEYRINGS_DIR: &str = "/etc/apt/keyrings";
 
-// 2.x's gpg_manager.py calls `gpg --show-keys` with an explicit timeout (2s
-// for the list view, 3s for the details popup) specifically because a
-// system can have many keyrings in /usr/share/keyrings (every official
-// Debian keyring ships there) and a single slow/hanging gpg invocation
-// must never freeze the whole list. Rust's Command has no built-in
-// timeout, so this is a manual spawn + poll + kill, same pattern as
-// soplos-appimage-manager-3.0's extraction timeout.
-fn gpg_output_with_timeout(args: &[&str], path: &Path, timeout: Duration) -> Option<String> {
-    let mut child = Command::new("gpg").args(args).arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                let mut bytes = Vec::new();
-                use std::io::Read;
-                child.stdout.take()?.read_to_end(&mut bytes).ok()?;
-                // gpg --show-keys output can contain non-UTF-8 UIDs (2.x
-                // CHANGELOG 2.0.3-1 fix) — lossy decode mirrors Python's
-                // errors='replace', never aborts the whole listing.
-                return Some(String::from_utf8_lossy(&bytes).to_string());
+/// How long one file can take. Every official Debian keyring is in
+/// /usr/share/keyrings, and a gpg that hangs must never hold the list.
+const LIMIT: Duration = Duration::from_secs(3);
+
+/// What gpg says of the first key of a file.
+#[derive(Default, Debug, PartialEq)]
+struct FirstKey {
+    id: String,
+    uid: String,
+    fingerprint: String,
+    expiry: Option<String>,
+}
+
+/// Reads `gpg --show-keys --with-colons` until the first key is complete.
+/// Some keyrings have hundreds of keys and only the first one is shown.
+/// The text can have bytes that are not UTF-8.
+fn first_key(output: impl BufRead) -> FirstKey {
+    let mut key = FirstKey::default();
+    for line in output.split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&line).into_owned();
+        let parts: Vec<&str> = line.split(':').collect();
+        match parts[0] {
+            "pub" if !key.id.is_empty() => break,
+            "pub" if parts.len() > 6 => {
+                key.id = parts[4].to_string();
+                key.expiry = parts[6].parse::<i64>().ok().and_then(chrono_like_iso);
             }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(50));
+            "fpr" if parts.len() > 9 && key.fingerprint.is_empty() => key.fingerprint = parts[9].to_string(),
+            "uid" if parts.len() > 9 => {
+                // gpg writes the ":" of the text like this.
+                key.uid = parts[9].replace("\\x3a", ":");
+                break;
             }
-            Err(_) => return None,
+            _ => {}
         }
     }
+    key
+}
+
+fn read_key(path: &Path) -> FirstKey {
+    let child = Command::new("gpg").args(["--show-keys", "--with-colons"]).arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = child else { return FirstKey::default() };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let _ = sender.send(first_key(std::io::BufReader::new(stdout)));
+        });
+    }
+    let key = receiver.recv_timeout(LIMIT).unwrap_or_default();
+    // It may still be writing the keys nobody reads.
+    let _ = child.kill();
+    let _ = child.wait();
+    key
 }
 
 #[derive(Serialize, Clone)]
@@ -59,48 +82,43 @@ pub struct GpgKey {
     // reference check delete_gpg_key already uses to refuse deleting a
     // key that's still in use.
     pub unused: bool,
-}
-
-#[derive(Serialize)]
-pub struct GpgKeyDetails {
     pub fingerprint: String,
     pub expiry: Option<String>,
-    pub uid: String,
 }
 
-// True when this file belongs to an installed .deb (e.g. the individual
-// per-purpose files debian-archive-keyring/debian-keyring ship alongside
-// the merged keyring that sources.list.d files actually reference by
-// Signed-By, or a third-party repo's own -keyring package). Those are
-// never meant to be referenced directly and must never be flagged as
-// "unused" just because nothing points at them — unlike a key a user
-// imported by hand for a repo they later removed, which dpkg knows
-// nothing about and genuinely is safe to call orphaned.
-fn is_dpkg_owned(path: &Path) -> bool {
-    Command::new("dpkg").arg("-S").arg(path).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+// The files that belong to an installed .deb (the individual files that
+// debian-archive-keyring ships next to the merged one, or the -keyring
+// package of a third party). They are never "unused" only because nothing
+// points at them, unlike a key imported by hand for a repo that is gone.
+// dpkg reads its whole database each time, so it is asked once for all.
+fn dpkg_owned(paths: &[PathBuf]) -> HashSet<String> {
+    if paths.is_empty() {
+        return HashSet::new();
+    }
+    // It ends with an error when any of them has no owner; the rest is good.
+    let output = Command::new("dpkg").arg("-S").args(paths).env("LC_ALL", "C").stderr(Stdio::null()).output();
+    output.map(|out| owned_paths(&String::from_utf8_lossy(&out.stdout))).unwrap_or_default()
+}
+
+/// The paths of "package: /path" and "package, other: /path" lines.
+fn owned_paths(output: &str) -> HashSet<String> {
+    output.lines().filter_map(|line| line.split_once(": /")).map(|(_, path)| format!("/{path}")).collect()
+}
+
+/// Every file of apt's sources, with its text.
+fn sources() -> Vec<(String, String)> {
+    let mut paths = vec![PathBuf::from("/etc/apt/sources.list")];
+    paths.extend(std::fs::read_dir("/etc/apt/sources.list.d").into_iter().flatten().flatten().map(|entry| entry.path()));
+    paths.into_iter().filter_map(|path| Some((path.to_string_lossy().into_owned(), std::fs::read_to_string(&path).ok()?))).collect()
 }
 
 // Every configured source file that mentions this key, by its full path or
 // its bare filename (both are valid in a Signed-By= line or a legacy
 // `signed-by=` option). Shared by delete_gpg_key (which refuses to delete a
 // referenced key without force=true) and the unused-key scan below.
-fn references_to(key_path: &Path) -> Vec<String> {
-    let mut referenced_in = Vec::new();
-    let key_path_str = key_path.to_string_lossy().to_string();
+fn references_to(key_path: &Path, sources: &[(String, String)]) -> Vec<String> {
     let basename = key_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-
-    let mut candidates = vec!["/etc/apt/sources.list".to_string()];
-    if let Ok(entries) = std::fs::read_dir("/etc/apt/sources.list.d") {
-        candidates.extend(entries.flatten().map(|e| e.path().to_string_lossy().to_string()));
-    }
-    for conf in &candidates {
-        if let Ok(data) = std::fs::read_to_string(conf) {
-            if data.contains(&key_path_str) || data.contains(&basename) {
-                referenced_in.push(conf.clone());
-            }
-        }
-    }
-    referenced_in
+    sources.iter().filter(|(_, text)| text.contains(&basename)).map(|(path, _)| path.clone()).collect()
 }
 
 fn is_ascii_armored(path: &Path) -> bool {
@@ -109,35 +127,24 @@ fn is_ascii_armored(path: &Path) -> bool {
     header.contains("-----BEGIN PGP")
 }
 
-// gpg --show-keys output can contain non-UTF-8 UIDs (2.x CHANGELOG 2.0.3-1
-// fix) — a lossy read mirrors Python's `errors='replace'`, never aborts.
-// The timeout itself is the other half of that same fix: 2.x bounds every
-// call to 2s (list) or 3s (details popup) specifically because a system
-// can have many keyrings and one slow gpg call must never freeze the list.
-fn gpg_show_keys(path: &Path, timeout: Duration) -> Option<String> {
-    gpg_output_with_timeout(&["--show-keys", "--with-colons"], path, timeout)
-}
-
-fn key_info(path: &Path) -> GpgKey {
+fn key_info(path: &Path, sources: &[(String, String)], owned: &HashSet<String>) -> GpgKey {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let format = if name.ends_with(".asc") { "ASCII" } else { "GPG Binary" }.to_string();
-    let mut description = "GPG Key".to_string();
-
-    if let Some(stdout) = gpg_show_keys(path, Duration::from_secs(2)) {
-        for line in stdout.lines() {
-            let parts: Vec<&str> = line.split(':').collect();
-            if parts.len() > 9 && parts[0] == "uid" {
-                description = parts[9].to_string();
-                break;
-            } else if parts.len() > 4 && parts[0] == "pub" {
-                description = format!("ID: {}", parts[4]);
-            }
-        }
+    let key = read_key(path);
+    let description = match (key.uid.is_empty(), key.id.is_empty()) {
+        (false, _) => key.uid,
+        (true, false) => format!("ID: {}", key.id),
+        _ => "GPG Key".to_string(),
+    };
+    let path = path.to_string_lossy().to_string();
+    GpgKey {
+        format: if name.ends_with(".asc") { "ASCII" } else { "GPG Binary" }.to_string(),
+        description,
+        unused: !owned.contains(&path) && references_to(Path::new(&path), sources).is_empty(),
+        name,
+        path,
+        fingerprint: key.fingerprint,
+        expiry: key.expiry,
     }
-
-    let unused = references_to(path).is_empty() && !is_dpkg_owned(path);
-
-    GpgKey { name, path: path.to_string_lossy().to_string(), format, description, unused }
 }
 
 fn get_all_keys_blocking() -> Vec<GpgKey> {
@@ -153,58 +160,33 @@ fn get_all_keys_blocking() -> Vec<GpgKey> {
         }
     }
 
-    // A real Debian system ships a dozen-plus official keyrings in
-    // /usr/share/keyrings by default. key_info() calls out to `gpg` per
-    // file (up to a 2s timeout each) — doing that one at a time made the
-    // list take as long as the sum of every call. Running them in parallel
-    // bounds the wait to roughly the slowest single call instead.
-    let mut keys = Vec::new();
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = paths.iter().map(|path| scope.spawn(|| key_info(path))).collect();
-        for handle in handles {
-            if let Ok(key) = handle.join() {
-                keys.push(key);
-            }
-        }
+    let (sources, owned) = (sources(), dpkg_owned(&paths));
+    // A few at a time: one gpg for each file at once made the whole system
+    // wait, and one after another takes as long as all of them together.
+    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(2, 6);
+    let next = AtomicUsize::new(0);
+    let mut keys: Vec<(usize, GpgKey)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut found = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = paths.get(at) else { return found };
+                        found.push((at, key_info(path, &sources, &owned)));
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|handle| handle.join().unwrap_or_default()).collect()
     });
-    keys
+    keys.sort_by_key(|(at, _)| *at);
+    keys.into_iter().map(|(_, key)| key).collect()
 }
 
 #[tauri::command]
 pub async fn list_gpg_keys() -> Vec<GpgKey> {
     tauri::async_runtime::spawn_blocking(get_all_keys_blocking).await.unwrap_or_default()
-}
-
-#[tauri::command]
-#[allow(non_snake_case)]
-pub async fn get_gpg_key_details(keyPath: String) -> Option<GpgKeyDetails> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let stdout = gpg_show_keys(Path::new(&keyPath), Duration::from_secs(3))?;
-        let mut fingerprint = String::new();
-        let mut expiry = None;
-        let mut uid = String::new();
-
-        for line in stdout.lines() {
-            let parts: Vec<&str> = line.split(':').collect();
-            if parts.is_empty() {
-                continue;
-            }
-            match parts[0] {
-                "fpr" if parts.len() >= 10 => fingerprint = parts.last().unwrap().to_string(),
-                "pub" if parts.len() > 6 => {
-                    if let Ok(ts) = parts[6].parse::<i64>() {
-                        expiry = chrono_like_iso(ts);
-                    }
-                }
-                "uid" if parts.len() > 9 => uid = parts[9].to_string(),
-                _ => {}
-            }
-        }
-
-        Some(GpgKeyDetails { fingerprint, expiry, uid })
-    })
-    .await
-    .unwrap_or(None)
 }
 
 // No chrono dependency for one timestamp field — a minimal UTC epoch ->
@@ -252,10 +234,11 @@ pub async fn import_gpg_key(sourcePath: String, keyName: Option<String>) -> Resu
         // polkit authentication agent running, e.g. bare XFCE).
         let dst = format!("{ETC_KEYRINGS_DIR}/{name}");
 
+        let (from, to) = (quote(&sourcePath), quote(&dst));
         let script = if is_ascii_armored(source) {
-            format!("mkdir -p '{ETC_KEYRINGS_DIR}' && cat '{sourcePath}' | gpg --dearmor > '{dst}' && chmod 644 '{dst}'")
+            format!("mkdir -p {ETC_KEYRINGS_DIR} && gpg --dearmor < {from} > {to} && chmod 644 {to}")
         } else {
-            format!("mkdir -p '{ETC_KEYRINGS_DIR}' && cp '{sourcePath}' '{dst}' && chmod 644 '{dst}'")
+            format!("mkdir -p {ETC_KEYRINGS_DIR} && cp -- {from} {to} && chmod 644 {to}")
         };
 
         crate::privilege::run_elevated(&script)?;
@@ -304,7 +287,7 @@ pub async fn delete_gpg_key(keyPath: String, force: bool) -> Result<String, Stri
             return Err(format!("Key {keyPath} does not exist"));
         }
 
-        let referenced_in = references_to(path);
+        let referenced_in = references_to(path, &sources());
 
         if !referenced_in.is_empty() && !force {
             return Err(format!("Key referenced in: {}", referenced_in.join(", ")));
@@ -313,7 +296,7 @@ pub async fn delete_gpg_key(keyPath: String, force: bool) -> Result<String, Stri
         match std::fs::remove_file(path) {
             Ok(()) => Ok(format!("Deleted {keyPath}")),
             Err(_) => {
-                crate::privilege::run_elevated(&format!("rm -f '{keyPath}'"))?;
+                crate::privilege::run_elevated(&format!("rm -f -- {}", quote(&keyPath)))?;
                 Ok(format!("Deleted {keyPath} (via pkexec)"))
             }
         }
@@ -353,3 +336,34 @@ pub async fn pick_gpg_export_path(app: tauri::AppHandle, suggestedName: String) 
     .unwrap_or(None)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_key_of_a_file_is_the_one_shown() {
+        let text = b"pub:-:4096:1:ABCD:1700000000:1900000000::-:::scESC::::::23::0:\nfpr:::::::::FINGER1:\nuid:-::::1700000000::HASH::Jos\xe9 \\x3a <a@b.c>::::::::::0:\nsub:-:4096:1:EF:::::::e::::::23:\nfpr:::::::::FINGER2:\npub:-:1:1:OTHER:1:::\n";
+        let key = first_key(&text[..]);
+        assert_eq!((key.id.as_str(), key.fingerprint.as_str()), ("ABCD", "FINGER1"));
+        assert_eq!(key.uid, "Jos\u{fffd} : <a@b.c>");
+        assert_eq!(key.expiry.as_deref(), Some("2030-03-17T17:46:40Z"));
+        assert_eq!(first_key(&b""[..]), FirstKey::default());
+    }
+
+    #[test]
+    fn the_owners_are_read_from_one_answer() {
+        let owned = owned_paths("debian-archive-keyring: /usr/share/keyrings/a.gpg\na, b:amd64: /usr/share/keyrings/c.gpg\n");
+        assert_eq!(owned, HashSet::from(["/usr/share/keyrings/a.gpg".to_string(), "/usr/share/keyrings/c.gpg".to_string()]));
+    }
+
+    #[test]
+    #[ignore = "reads the keys of this machine"]
+    fn the_keys_of_this_machine() {
+        let start = std::time::Instant::now();
+        let keys = get_all_keys_blocking();
+        println!("{} keys in {:?}", keys.len(), start.elapsed());
+        for key in &keys {
+            println!("{} | {} | {} | {:?} | unused {}", key.name, key.description, key.fingerprint.len(), key.expiry, key.unused);
+        }
+    }
+}

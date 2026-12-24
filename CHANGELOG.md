@@ -2,6 +2,40 @@
 
 All notable changes to Soplos Repo Selector are documented in this file.
 
+## [3.0.0-2] - 2026-12-24
+
+### Fixed
+
+- Saving writes only the files and lines that changed. Options such as
+  `arch=`, architectures, comments, other fields and keys embedded in the file
+  stay as they were. Until now every file was written again without them, and
+  the lines of `.list` files lost their brackets, so APT refused all the
+  sources. Those damaged lines are repaired with the next change you save.
+- APT reads the result before anything is saved. When it does not accept it,
+  nothing is written and the window shows the reason.
+- A file that another program changed while the list was open is not overwritten.
+- Disabling, editing or deleting one repository no longer affects the others
+  that share its entry, and `Enabled: no` is shown as disabled.
+- "Modernize to DEB822" converts every repository of the file with its options,
+  not only the chosen one.
+- Backports are no longer requested for sid, unstable and experimental, that
+  have none.
+- GPG keys and files with an apostrophe in their name can be imported and deleted.
+- The speed test also counts the mirrors that do not answer.
+- Unsaved changes stay when another section is opened.
+
+### Performance
+
+- The GPG keys open several times faster: the owners are asked to dpkg once
+  instead of once per key, and each key is read a single time.
+- The speed test sends its progress to the window ten times a second at most.
+- The light or dark theme follows the desktop at once, without asking it every
+  four seconds.
+
+### Changed
+
+- Sway is recognised as a desktop.
+
 ## [3.0.0-1] - 2026-12-09
 
 ### Changed

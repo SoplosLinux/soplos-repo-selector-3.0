@@ -48,7 +48,9 @@
     "components": "Componente",
     "signedBy": "Signed-By (calea cheii GPG)",
     "deleteConfirmTitle": "Elimini acest depozit?",
-    "deleteConfirmBody": "Asta îl elimină doar din listă — apasă \"Aplică modificările\" ca să fie scris pe disc."
+    "deleteConfirmBody": "Asta îl elimină doar din listă — apasă \"Aplică modificările\" ca să fie scris pe disc.",
+    "checkFailed": "APT nu acceptă aceste depozite, așa că nu s-a salvat nimic:",
+    "fileChanged": "Alt program a modificat acest fișier cât timp lista era deschisă. Nu s-a salvat nimic, iar lista a fost citită din nou:"
   },
   "gpg": {
     "import": "Importă cheie",
@@ -96,6 +98,7 @@
     "gnome": "GNOME",
     "kde": "KDE Plasma",
     "xfce": "XFCE",
+    "sway": "Sway",
     "unknown": "Necunoscut",
     "x11": "X11",
     "wayland": "Wayland"

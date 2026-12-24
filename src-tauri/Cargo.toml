@@ -1,6 +1,6 @@
 [package]
 name = "soplos-repo-selector"
-version = "3.0.0-1"
+version = "3.0.0-2"
 description = "Soplos Repo Selector"
 authors = ["Sergi Perich <info@soploslinux.com>"]
 license = "GPL-3.0-or-later"
@@ -21,6 +21,8 @@ tauri = { version = "2", features = [] }
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+# The version Tauri already uses: only to know when the GTK theme changes.
+gtk = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Mirror speed test: streaming downloads to measure real throughput.

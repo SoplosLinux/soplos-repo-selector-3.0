@@ -48,7 +48,9 @@
     "components": "Composants",
     "signedBy": "Signed-By (chemin de la clé GPG)",
     "deleteConfirmTitle": "Supprimer ce dépôt ?",
-    "deleteConfirmBody": "Ceci le retire seulement de la liste — cliquez sur \"Appliquer les modifications\" pour l'écrire sur le disque."
+    "deleteConfirmBody": "Ceci le retire seulement de la liste — cliquez sur \"Appliquer les modifications\" pour l'écrire sur le disque.",
+    "checkFailed": "APT n'accepte pas ces dépôts, rien n'a donc été enregistré :",
+    "fileChanged": "Un autre programme a modifié ce fichier pendant que la liste était ouverte. Rien n'a été enregistré et la liste a été relue :"
   },
   "gpg": {
     "import": "Importer une clé",
@@ -96,6 +98,7 @@
     "gnome": "GNOME",
     "kde": "KDE Plasma",
     "xfce": "XFCE",
+    "sway": "Sway",
     "unknown": "Inconnu",
     "x11": "X11",
     "wayland": "Wayland"

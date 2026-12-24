@@ -23,6 +23,8 @@ pub fn get_environment_info() -> EnvironmentInfo {
         "kde"
     } else if current_desktop.contains("xfce") {
         "xfce"
+    } else if current_desktop.contains("sway") {
+        "sway"
     } else if std::env::var("GNOME_DESKTOP_SESSION_ID").is_ok() {
         "gnome"
     } else if std::env::var("KDE_SESSION_VERSION").is_ok() {

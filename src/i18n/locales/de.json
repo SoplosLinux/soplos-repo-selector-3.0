@@ -48,7 +48,9 @@
     "components": "Komponenten",
     "signedBy": "Signed-By (Pfad zum GPG-Schlüssel)",
     "deleteConfirmTitle": "Dieses Repository entfernen?",
-    "deleteConfirmBody": "Dies entfernt es nur aus der Liste — klicke auf \"Änderungen übernehmen\", um es zu speichern."
+    "deleteConfirmBody": "Dies entfernt es nur aus der Liste — klicke auf \"Änderungen übernehmen\", um es zu speichern.",
+    "checkFailed": "APT akzeptiert diese Paketquellen nicht, daher wurde nichts gespeichert:",
+    "fileChanged": "Ein anderes Programm hat diese Datei geändert, während die Liste geöffnet war. Es wurde nichts gespeichert und die Liste wurde neu eingelesen:"
   },
   "gpg": {
     "import": "Schlüssel importieren",
@@ -96,6 +98,7 @@
     "gnome": "GNOME",
     "kde": "KDE Plasma",
     "xfce": "XFCE",
+    "sway": "Sway",
     "unknown": "Unbekannt",
     "x11": "X11",
     "wayland": "Wayland"

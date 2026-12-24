@@ -38,16 +38,18 @@ fn self_exe_path() -> String {
     std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "soplos-repo-selector".to_string())
 }
 
+/// A text as one word for the shell, whatever it has inside.
+pub fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
 fn write_script(script: &str) -> std::io::Result<std::path::PathBuf> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     let path = std::env::temp_dir().join(format!("soplos-repo-selector-privileged-{}-{nanos}.sh", std::process::id()));
-    let mut file = fs::File::create(&path)?;
+    // Always a new file, that only this user can read from the start.
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
     file.write_all(script.as_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
     Ok(path)
 }
 
@@ -66,5 +68,18 @@ pub fn run_elevated(script: &str) -> Result<(), String> {
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => Err(String::from_utf8_lossy(&out.stderr).to_string()),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quote;
+
+    #[test]
+    fn a_name_with_quotes_is_only_a_name_for_the_shell() {
+        for name in ["plain.gpg", "l'horta.gpg", "a'; touch /tmp/x; '", "$(reboot) `x` \"y\""] {
+            let out = std::process::Command::new("sh").arg("-c").arg(format!("printf %s {}", quote(name))).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), name);
+        }
     }
 }

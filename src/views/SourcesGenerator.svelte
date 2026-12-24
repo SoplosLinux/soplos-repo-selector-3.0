@@ -4,9 +4,10 @@
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { Gauge, FileCog, Loader2, CheckCircle2 } from "lucide-svelte";
   import { api } from "../lib/api";
-  import { sortMirrors, KNOWN_DISTROS, KNOWN_COMPONENTS, type MirrorResult } from "../lib/speedtest";
+  import { sortMirrors, KNOWN_DISTROS, KNOWN_COMPONENTS, type MirrorResult, type SpeedtestProgress } from "../lib/speedtest";
   import { detectSystemState } from "../lib/detectState";
   import type { Repo } from "../lib/repos";
+  import { explain } from "../lib/errors";
   import Modal from "../components/Modal.svelte";
 
   const DEFAULT_MIRROR = "http://deb.debian.org/debian";
@@ -57,20 +58,14 @@
       console.error("Failed to detect existing repository state", error);
     }
 
-    unlisten = await listen<MirrorResult>("speedtest-progress", (e) => {
-      if (!resultsByUrl.has(e.payload.url)) {
-        rowOrder = [...rowOrder, e.payload.url];
-      }
-      const prev = resultsByUrl.get(e.payload.url);
-      const wasTerminal = prev && TERMINAL_STATUSES.has(prev.status);
-      const isNowTerminal = TERMINAL_STATUSES.has(e.payload.status);
-
-      resultsByUrl.set(e.payload.url, e.payload);
+    // The news come together, a few times a second (speedtest.rs). The count
+    // has the servers that do not answer too.
+    unlisten = await listen<SpeedtestProgress>("speedtest-progress", ({ payload }) => {
+      const found = payload.results.map((r) => r.url).filter((url) => !resultsByUrl.has(url));
+      if (found.length > 0) rowOrder = [...rowOrder, ...found];
+      for (const r of payload.results) resultsByUrl.set(r.url, r);
       resultsByUrl = resultsByUrl;
-
-      if (isNowTerminal && !wasTerminal) {
-        testedCount += 1;
-      }
+      testedCount = payload.tested;
     });
   });
 
@@ -101,8 +96,6 @@
       const m = new Map<string, MirrorResult>();
       for (const r of final) m.set(r.url, r);
       resultsByUrl = m;
-      mirrorCount = final.length;
-      testedCount = final.length;
       const best = sortMirrors([...m.values()])[0];
       if (best && best.status === "success") mirror = best.url;
     } catch (error) {
@@ -129,7 +122,7 @@
       successMessage = true;
     } catch (error) {
       console.error("Failed to generate sources", error);
-      errorMessage = String(error);
+      errorMessage = explain(error, $_);
     } finally {
       generating = false;
     }
@@ -278,6 +271,6 @@
 
 {#if errorMessage}
   <Modal variant="info" title={$_("common.errorTitle")} onClose={() => (errorMessage = null)}>
-    <p>{errorMessage}</p>
+    <p class="whitespace-pre-line break-words">{errorMessage}</p>
   </Modal>
 {/if}

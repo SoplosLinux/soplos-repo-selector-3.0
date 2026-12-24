@@ -48,7 +48,9 @@
     "components": "Components",
     "signedBy": "Signed-By (GPG key path)",
     "deleteConfirmTitle": "Remove this repository?",
-    "deleteConfirmBody": "This only removes it from the list — click \"Apply Changes\" to write it to disk."
+    "deleteConfirmBody": "This only removes it from the list — click \"Apply Changes\" to write it to disk.",
+    "checkFailed": "APT does not accept these sources, so nothing was saved:",
+    "fileChanged": "Another program changed this file while the list was open. Nothing was saved and the list has been read again:"
   },
   "gpg": {
     "import": "Import Key",
@@ -96,6 +98,7 @@
     "gnome": "GNOME",
     "kde": "KDE Plasma",
     "xfce": "XFCE",
+    "sway": "Sway",
     "unknown": "Unknown",
     "x11": "X11",
     "wayland": "Wayland"

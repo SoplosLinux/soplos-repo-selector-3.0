@@ -1,4 +1,4 @@
-// Mirrors the Rust `Repo` struct in src-tauri/src/commands/repos.rs.
+// Mirrors the Rust `Repo` struct in src-tauri/src/sources_file.rs.
 export interface Repo {
   disabled: boolean;
   type: string;
@@ -9,8 +9,11 @@ export interface Repo {
   signedBy: string;
   file: string;
   format: string;
-  rawOptions?: string;
-  block?: number;
+  /** Its place in the file and the text it was read from, sent back as they came. */
+  index?: number;
+  stamp?: string;
+  /** Number of one added in the window, that has no place yet. */
+  added?: number;
 }
 
 export function emptyRepo(): Repo {
@@ -25,6 +28,11 @@ export function emptyRepo(): Repo {
     file: "",
     format: "legacy",
   };
+}
+
+/** The same for a repository while the list is open, whatever is edited in it. */
+export function repoKey(repo: Repo): string {
+  return repo.index === undefined ? `new ${repo.added}` : `${repo.file} ${repo.index}`;
 }
 
 export function matchesSearch(repo: Repo, query: string): boolean {
